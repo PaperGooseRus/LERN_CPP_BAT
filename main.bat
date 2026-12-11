@@ -83,7 +83,7 @@ for %%V in (MAJOR MINOR PATCH RC) do (
 echo ТЕКУЩАЯ ВЕРСИЯ: %MAJOR%.%MINOR%.%PATCH%-RC.%RC%
 echo.
 
-REM --- чтение флагов (многострочные склеиваются) ---
+REM --- чтение флагов ---
 for %%F in (STANDARD DEBUGGING OPTIMIZATION OTHER WARNINGS LINKING) do (
     set "FLAGS_%%F="
     for /f "usebackq delims=" %%A in ("build\compiler\FLAG_%%F.txt") do (
@@ -113,30 +113,59 @@ if not exist bin (
 )
 echo.
 
-REM --- pre_build: проверка фреймворка ---
-call build\script\pre_build.bat %GUI%
-if errorlevel 1 exit /b 1
+REM --- определение доступных GUI ---
+set "AVAILABLE_QT="
+set "AVAILABLE_GTK="
+call build\script\pre_build.bat QT >nul 2>&1
+if not errorlevel 1 set "AVAILABLE_QT=1"
+call build\script\pre_build.bat GTK >nul 2>&1
+if not errorlevel 1 set "AVAILABLE_GTK=1"
+
+if not defined AVAILABLE_QT if not defined AVAILABLE_GTK (
+    echo ОШИБКА: НИ QT, НИ GTK НЕ ДОСТУПНЫ.
+    exit /b 1
+)
+
+set "AVAIL_LIST="
+if defined AVAILABLE_QT  set "AVAIL_LIST=!AVAIL_LIST! QT"
+if defined AVAILABLE_GTK set "AVAIL_LIST=!AVAIL_LIST! GTK"
+echo ДОСТУПНЫЕ GUI:!AVAIL_LIST!
 echo.
 
-REM --- проверка исходников GUI ---
-if /i "%GUI%"=="GTK" (
-    if not exist gui\gtk\app.cpp (
-        echo ОШИБКА: ФАЙЛ GUI\GTK\APP.CPP НЕ НАЙДЕН.
-        exit /b 1
+REM --- хеш исходников ---
+set "SRC_HASH="
+for /f "delims=" %%H in ('git hash-object main.cpp gui\qt\app.cpp gui\qt\app.hpp gui\gtk\app.cpp gui\gtk\app.hpp 2^>nul') do (
+    set "SRC_HASH=!SRC_HASH!%%H"
+)
+echo ХЕШ ИСХОДНИКОВ: !SRC_HASH:~0,12!...
+echo.
+
+REM --- чтение состояния ---
+set "STATE_HASH="
+set "STATE_BUILT="
+if exist build\STATE.txt (
+    for /f "usebackq tokens=1,* delims==" %%A in ("build\STATE.txt") do (
+        if /i "%%A"=="HASH"  set "STATE_HASH=%%B"
+        if /i "%%A"=="BUILT" set "STATE_BUILT=%%B"
     )
-    if not exist gui\gtk\app.hpp (
-        echo ОШИБКА: ФАЙЛ GUI\GTK\APP.HPP НЕ НАЙДЕН.
-        exit /b 1
-    )
+)
+
+if not "!STATE_HASH!"=="!SRC_HASH!" (
+    set "STATE_BUILT="
+    echo [STATE] ИСХОДНИКИ ИЗМЕНИЛИСЬ. СТАТУС СБРОШЕН.
 ) else (
-    if not exist gui\qt\app.cpp (
-        echo ОШИБКА: ФАЙЛ GUI\QT\APP.CPP НЕ НАЙДЕН.
-        exit /b 1
-    )
-    if not exist gui\qt\app.hpp (
-        echo ОШИБКА: ФАЙЛ GUI\QT\APP.HPP НЕ НАЙДЕН.
-        exit /b 1
-    )
+    echo [STATE] ИСХОДНИКИ НЕ ИЗМЕНИЛИСЬ. СОБРАНО:!STATE_BUILT!
+)
+echo.
+
+REM --- проверка, что запрошенный GUI доступен ---
+if /i "%GUI%"=="QT"  if not defined AVAILABLE_QT (
+    echo ОШИБКА: QT НЕДОСТУПЕН НА ЭТОЙ МАШИНЕ.
+    exit /b 1
+)
+if /i "%GUI%"=="GTK" if not defined AVAILABLE_GTK (
+    echo ОШИБКА: GTK НЕДОСТУПЕН НА ЭТОЙ МАШИНЕ.
+    exit /b 1
 )
 
 REM --- выбор источников и флагов GUI ---
@@ -184,6 +213,20 @@ echo ПРОГРАММА ЗАВЕРШЕНА.
 echo КОД ЗАВЕРШЕНИЯ: %ERROR_COD%
 echo.
 
+REM --- обновление состояния ---
+echo !STATE_BUILT! | findstr /i /c:"%GUI%" >nul
+if errorlevel 1 (
+    if defined STATE_BUILT (
+        set "STATE_BUILT=!STATE_BUILT!,%GUI%"
+    ) else (
+        set "STATE_BUILT=%GUI%"
+    )
+)
+> build\STATE.txt echo HASH=!SRC_HASH!
+>> build\STATE.txt echo BUILT=!STATE_BUILT!
+echo [STATE] СОБРАНО: !STATE_BUILT!
+echo.
+
 REM --- инкремент RC ---
 set /a RC+=1
 > build\version\RC.txt echo %RC%
@@ -191,8 +234,33 @@ set /a RC+=1
 REM --- git commit ---
 if not "%ERROR_COD%"=="0" goto :skip_git
 
+REM --- проверка: все доступные GUI собраны? ---
+set "ALL_BUILT=1"
+if defined AVAILABLE_QT (
+    echo !STATE_BUILT! | findstr /i /c:"QT" >nul
+    if errorlevel 1 set "ALL_BUILT="
+)
+if defined AVAILABLE_GTK (
+    echo !STATE_BUILT! | findstr /i /c:"GTK" >nul
+    if errorlevel 1 set "ALL_BUILT="
+)
+
+if not defined ALL_BUILT (
+    echo [ЖДЁМ] СОБРАНО: !STATE_BUILT!
+    if defined AVAILABLE_QT (
+        echo !STATE_BUILT! | findstr /i /c:"QT" >nul
+        if errorlevel 1 echo [ЖДЁМ] ОСТАЛОСЬ СОБРАТЬ: QT
+    )
+    if defined AVAILABLE_GTK (
+        echo !STATE_BUILT! | findstr /i /c:"GTK" >nul
+        if errorlevel 1 echo [ЖДЁМ] ОСТАЛОСЬ СОБРАТЬ: GTK
+    )
+    echo КОММИТ БУДЕТ СОЗДАН ПОСЛЕ СБОРКИ ВСЕХ ДОСТУПНЫХ GUI.
+    goto :skip_git
+)
+
 set "HAS_CHANGES="
-for /f "delims=" %%i in ('git status --porcelain ^| findstr /v /c:"build/version/RC.txt"') do set "HAS_CHANGES=1"
+for /f "delims=" %%i in ('git status --porcelain ^| findstr /v /c:"build/version/RC.txt" ^| findstr /v /c:"build/STATE.txt"') do set "HAS_CHANGES=1"
 if not defined HAS_CHANGES (
     echo ИЗМЕНЕНИЙ НЕТ ^(ОБНОВЛЁН ТОЛЬКО RC^).
     goto :skip_git
@@ -208,7 +276,7 @@ if errorlevel 1 (
 for /f "tokens=2 delims==" %%I in ('wmic os get localdatetime /value 2^>nul') do set "DT=%%I"
 set "DT=%DT:~0,4%-%DT:~4,2%-%DT:~6,2% %DT:~8,2%:%DT:~10,2%:%DT:~12,2%"
 
-git commit -m "Автосборка: %GUI% %MAJOR%.%MINOR%.%PATCH%-RC.%RC% (%DT%)"
+git commit -m "Автосборка: !STATE_BUILT! %MAJOR%.%MINOR%.%PATCH%-RC.%RC% (%DT%)"
 if errorlevel 1 (
     echo GIT COMMIT ПРОВАЛЕН.
 ) else (
