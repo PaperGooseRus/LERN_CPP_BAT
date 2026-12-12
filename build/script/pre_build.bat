@@ -2,11 +2,11 @@
 setlocal enabledelayedexpansion
 
 REM pre_build.bat
-REM Аргумент %1: QT или GTK
+REM Аргумент %1: WINAPI или GTK
 
 set "GUI=%~1"
 if "%GUI%"=="" (
-    echo ОШИБКА: НЕ УКАЗАН GUI ^(QT ИЛИ GTK^).
+    echo ОШИБКА: НЕ УКАЗАН GUI ^(WINAPI ИЛИ GTK^).
     exit /b 1
 )
 
@@ -36,24 +36,15 @@ if /i "%GUI%"=="GTK" (
     exit /b 0
 )
 
-if /i "%GUI%"=="QT" (
-    echo ПРОВЕРКА QT6...
-    where qmake6 >nul 2>&1
-    if not errorlevel 1 (
-        echo QT6 НАЙДЕН ^(QMAKE6 В PATH^).
-        exit /b 0
-    )
-    if exist "C:\msys64\mingw64\include\qt6\QtWidgets\QApplication" (
-        echo QT6 НАЙДЕН ^(ЗАГОЛОВКИ MSYS2 MINGW64^).
-        exit /b 0
-    )
-    if exist "C:\msys64\ucrt64\include\qt6\QtWidgets\QApplication" (
-        echo QT6 НАЙДЕН ^(ЗАГОЛОВКИ MSYS2 UCRT64^).
-        exit /b 0
-    )
-    echo ОШИБКА: QT6 НЕ НАЙДЕН.
-    echo УСТАНОВИТЕ: pacman -S mingw-w64-x86_64-qt6-base
-    exit /b 1
+if /i "%GUI%"=="WINAPI" (
+    echo ПРОВЕРКА WINAPI...
+    where g++ >nul 2>&1
+    if errorlevel 1 exit /b 1
+    REM Проверяем заголовок без создания EXE в проекте.
+    echo #include ^<windows.h^> | g++ -x c++ -fsyntax-only -
+    if errorlevel 1 exit /b 1
+    echo WINAPI НАЙДЕН.
+    exit /b 0
 )
 
 echo ОШИБКА: НЕИЗВЕСТНЫЙ GUI "%GUI%".

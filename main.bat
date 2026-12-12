@@ -8,8 +8,12 @@ echo СБОРКА...
 echo.
 
 REM --- выбор GUI ---
-set "GUI=QT"
+set "GUI=WINAPI"
 if /i "%~1"=="gtk" set "GUI=GTK"
+if not "%~1"=="" if /i not "%~1"=="gtk" if /i not "%~1"=="winapi" (
+    echo ИСПОЛЬЗОВАНИЕ: main.bat [winapi ^| gtk]
+    exit /b 1
+)
 
 REM --- проверка зависимостей ---
 where g++ >nul 2>&1 || (echo ОШИБКА: G++ НЕ НАЙДЕН В PATH.& exit /b 1)
@@ -114,27 +118,27 @@ if not exist bin (
 echo.
 
 REM --- определение доступных GUI ---
-set "AVAILABLE_QT="
+set "AVAILABLE_WINAPI="
 set "AVAILABLE_GTK="
-call build\script\pre_build.bat QT >nul 2>&1
-if not errorlevel 1 set "AVAILABLE_QT=1"
+call build\script\pre_build.bat WINAPI >nul 2>&1
+if not errorlevel 1 set "AVAILABLE_WINAPI=1"
 call build\script\pre_build.bat GTK >nul 2>&1
 if not errorlevel 1 set "AVAILABLE_GTK=1"
 
-if not defined AVAILABLE_QT if not defined AVAILABLE_GTK (
-    echo ОШИБКА: НИ QT, НИ GTK НЕ ДОСТУПНЫ.
+if not defined AVAILABLE_WINAPI if not defined AVAILABLE_GTK (
+    echo ОШИБКА: НИ WINAPI, НИ GTK НЕ ДОСТУПНЫ.
     exit /b 1
 )
 
 set "AVAIL_LIST="
-if defined AVAILABLE_QT  set "AVAIL_LIST=!AVAIL_LIST! QT"
+if defined AVAILABLE_WINAPI  set "AVAIL_LIST=!AVAIL_LIST! WINAPI"
 if defined AVAILABLE_GTK set "AVAIL_LIST=!AVAIL_LIST! GTK"
 echo ДОСТУПНЫЕ GUI:!AVAIL_LIST!
 echo.
 
 REM --- хеш исходников ---
 set "SRC_HASH="
-for /f "delims=" %%H in ('git hash-object main.cpp gui\qt\app.cpp gui\qt\app.hpp gui\gtk\app.cpp gui\gtk\app.hpp 2^>nul') do (
+for /f "delims=" %%H in ('git hash-object main.bat build\script\pre_build.bat main.cpp gui\winapi\app.cpp gui\winapi\app.hpp gui\gtk\app.cpp gui\gtk\app.hpp 2^>nul') do (
     set "SRC_HASH=!SRC_HASH!%%H"
 )
 echo ХЕШ ИСХОДНИКОВ: !SRC_HASH:~0,12!...
@@ -159,8 +163,8 @@ if not "!STATE_HASH!"=="!SRC_HASH!" (
 echo.
 
 REM --- проверка, что запрошенный GUI доступен ---
-if /i "%GUI%"=="QT"  if not defined AVAILABLE_QT (
-    echo ОШИБКА: QT НЕДОСТУПЕН НА ЭТОЙ МАШИНЕ.
+if /i "%GUI%"=="WINAPI"  if not defined AVAILABLE_WINAPI (
+    echo ОШИБКА: WINAPI НЕДОСТУПЕН НА ЭТОЙ МАШИНЕ.
     exit /b 1
 )
 if /i "%GUI%"=="GTK" if not defined AVAILABLE_GTK (
@@ -180,12 +184,9 @@ if /i "%GUI%"=="GTK" (
     for /f "delims=" %%I in ('pkg-config --libs gtk4') do set "LIBS=%%I"
     set "DEF=-DUSE_GTK"
 ) else (
-    set "SRC=%SRC% gui\qt\app.cpp"
-    set "QT_DIR=C:\msys64\mingw64"
-    if exist "C:\msys64\ucrt64\include\qt6" set "QT_DIR=C:\msys64\ucrt64"
-    set "INC=-I%QT_DIR%\include\qt6 -I%QT_DIR%\include\qt6\QtWidgets -I%QT_DIR%\include\qt6\QtGui -I%QT_DIR%\include\qt6\QtCore"
-    set "LIBS=-L%QT_DIR%\lib -lQt6Widgets -lQt6Gui -lQt6Core"
-    set "DEF=-DUSE_QT"
+    set "SRC=%SRC% gui\winapi\app.cpp"
+    set "LIBS=-luser32 -lgdi32"
+    set "DEF=-DUSE_WINAPI"
 )
 
 echo ФЛАГИ: %FLAGS_STANDARD% %FLAGS_DEBUGGING% %FLAGS_OPTIMIZATION% %FLAGS_OTHER% %FLAGS_WARNINGS% %FLAGS_LINKING%
@@ -236,8 +237,8 @@ if not "%ERROR_COD%"=="0" goto :skip_git
 
 REM --- проверка: все доступные GUI собраны? ---
 set "ALL_BUILT=1"
-if defined AVAILABLE_QT (
-    echo !STATE_BUILT! | findstr /i /c:"QT" >nul
+if defined AVAILABLE_WINAPI (
+    echo !STATE_BUILT! | findstr /i /c:"WINAPI" >nul
     if errorlevel 1 set "ALL_BUILT="
 )
 if defined AVAILABLE_GTK (
@@ -247,9 +248,9 @@ if defined AVAILABLE_GTK (
 
 if not defined ALL_BUILT (
     echo [ЖДЁМ] СОБРАНО: !STATE_BUILT!
-    if defined AVAILABLE_QT (
-        echo !STATE_BUILT! | findstr /i /c:"QT" >nul
-        if errorlevel 1 echo [ЖДЁМ] ОСТАЛОСЬ СОБРАТЬ: QT
+    if defined AVAILABLE_WINAPI (
+        echo !STATE_BUILT! | findstr /i /c:"WINAPI" >nul
+        if errorlevel 1 echo [ЖДЁМ] ОСТАЛОСЬ СОБРАТЬ: WINAPI
     )
     if defined AVAILABLE_GTK (
         echo !STATE_BUILT! | findstr /i /c:"GTK" >nul
