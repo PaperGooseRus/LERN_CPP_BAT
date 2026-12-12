@@ -1,1 +1,1 @@
-reportlab>=4,<5
+# Standard library only. No pip installation required.

@@ -2,6 +2,7 @@
 import argparse, datetime, enum, hashlib, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 os.chdir(ROOT)
+import quality
 class Error(enum.IntEnum):
     OK=0; ARGUMENTS=1; CONFIG=2; DEPENDENCY=3; BUILD=4; LINK=5; RUN=6; TEST=7; GIT=8; IO=9; STATE=10; REPORT=11; INTERNAL=12
 class Failure(Exception):
@@ -9,7 +10,7 @@ class Failure(Exception):
 class Session:
     def __init__(self):
         base=ROOT/'build/logs'; base.mkdir(parents=True,exist_ok=True)
-        self.path=pathlib.Path(tempfile.mkdtemp(prefix=datetime.datetime.now().strftime('%Y%m%d-%H%M%S-'),dir=base)); self.events=[]
+        self.path=pathlib.Path(tempfile.mkdtemp(prefix=datetime.datetime.now().strftime('%Y%m%d-%H%M%S-'),dir=base)); self.events=[]; self.require_report=False
     def run(self,args,code=Error.BUILD,timeout=180):
         name=f'{len(self.events)+1:02d}-{pathlib.Path(args[0]).stem}.log'; path=self.path/name
         try:
@@ -23,14 +24,24 @@ class Session:
             print('\n'.join(text.splitlines()[-8:])); raise Failure(code,f'{name}: native={rc}')
         return text.strip()
     def finish(self,code,message):
-        (self.path/'session.json').write_text(json.dumps(dict(code=int(code),message=message,events=self.events),indent=2),encoding='utf-8')
+        try:
+            (self.path/'inventory.json').write_text(json.dumps(quality.inventory(ROOT),indent=2),encoding='utf-8')
+        except OSError as e: self.events.append(dict(inventory_error=str(e)))
+        data=dict(code=int(code),message=message,events=self.events,report='PENDING')
+        file=self.path/'session.json'
+        data['report']='SUCCESS'
+        file.write_text(json.dumps(data,indent=2),encoding='utf-8')
+        try: report(self.path)
+        except Exception as e:
+            data['report']='FAIL'; data['report_error']=str(e)
+            if self.require_report and not code: code=Error.REPORT; message=str(e)
+            data.update(code=int(code),message=message)
+            file.write_text(json.dumps(data,indent=2),encoding='utf-8')
         print(f'[{"OK" if not code else "FAIL"}] {message} | PGR-{int(code):02d}')
         print('Logs:',self.path.relative_to(ROOT))
-        try: report(self.path)
-        except ModuleNotFoundError as e:
-            print('[WARN] PDF unavailable:',e)
-            print('[INFO] Install: python -m pip install -r build/tools/requirements.txt')
-        except Exception as e: print('[WARN] PDF unavailable:',e)
+        print('[REPORT] JSON: OK | PDF:',data['report'])
+        return int(code)
+
 def tool(name):
     p=shutil.which(name)
     if not p: raise Failure(Error.DEPENDENCY,f'{name} not found in PATH')
@@ -45,13 +56,29 @@ def config():
     for n in ('STANDARD','DEBUGGING','OPTIMIZATION','OTHER','WARNINGS','LINKING'):
         flags[n]=shlex.split((ROOT/f'build/compiler/FLAG_{n}.txt').read_text(),posix=True)
     return '.'.join(parts[:3])+'-RC.'+parts[3],flags
+def comparison(s,name,expected,actual,match=None):
+    status='UNKNOWN' if expected is None or actual is None else 'PASS' if (match if match is not None else expected==actual) else 'FAIL'
+    s.events.append(dict(tool=name,expected=expected,actual=actual,status=status))
+    if status!='PASS': print(f'[TOOLS] {name}: {status} | expected={expected} actual={actual}')
+
 def doctor(s,target):
     cc=tool('g++'); version=s.run([cc,'-dumpfullversion'],Error.DEPENDENCY); machine=s.run([cc,'-dumpmachine'],Error.DEPENDENCY)
     print(f'[ENV] GCC {version} | {machine} | {target}')
+    declared=(ROOT/'build/TOOLS.txt').read_text(encoding='utf-8-sig')
+    expected=re.search(r'^GCC\s+(\S+)',declared,re.M)
+    comparison(s,'GCC',expected.group(1) if expected else None,version)
+    comparison(s,'Python minimum','3.10', '.'.join(map(str,sys.version_info[:3])),sys.version_info >= (3,10))
+    for label, executable in [('GIT','git'),('PKG-CONFIG','pkg-config')]:
+        match=re.search(r'^'+label+r'\s+(\S+)',declared,re.M)
+        actual=s.run([tool(executable),'--version'],Error.DEPENDENCY).split()[-1] if shutil.which(executable) else None
+        comparison(s,label,match.group(1) if match else None,actual)
     inc=[]; libs=['-luser32','-lgdi32']; gtk_version=None
     if target=='gtk':
         pc=tool('pkg-config'); gtk_version=s.run([pc,'--modversion','gtk4'],Error.DEPENDENCY); inc=shlex.split(s.run([pc,'--cflags','gtk4'],Error.DEPENDENCY)); libs=shlex.split(s.run([pc,'--libs','gtk4'],Error.DEPENDENCY))
         print('[ENV] GTK',gtk_version)
+        match=re.search(r'^GTK4\s+(\S+)',declared,re.M)
+        expected=match.group(1) if match and match.group(1)!='OK' else None
+        comparison(s,'GTK4',expected,gtk_version)
     else:
         if 'mingw' not in machine.lower(): raise Failure(Error.DEPENDENCY,'WinAPI requires MinGW target')
     (s.path/f'tools-{target}.json').write_text(json.dumps(dict(compiler=cc,version=version,machine=machine,gtk=gtk_version,includes=inc,libraries=libs),indent=2))
@@ -74,11 +101,12 @@ def build(s,target):
     candidate=work/'main.exe'; s.run([cc,*objects,*libs,*flags['LINKING'],'-o',compiler_path(candidate)],Error.LINK)
     if not candidate.is_file() or not candidate.stat().st_size: raise Failure(Error.STATE,'Missing candidate')
     digest=hashlib.sha256(candidate.read_bytes()).hexdigest()
-    os.replace(candidate,out)
     state=ROOT/f'build/state/{target}.json'; state.parent.mkdir(parents=True,exist_ok=True)
-    tmp=state.with_suffix('.tmp'); tmp.write_text(json.dumps(dict(version=version,artifact=str(out.relative_to(ROOT)),sha256=digest,build='SUCCESS',run='NOT_RUN',test='NOT_RUN',session=str(s.path.relative_to(ROOT))),indent=2)); os.replace(tmp,state)
+    previous=json.loads(state.read_text()) if state.exists() else {}
+    source_digest=hashlib.sha256(json.dumps(quality.inventory(ROOT),sort_keys=True).encode()).hexdigest()
+    tmp=state.with_suffix('.tmp'); tmp.write_text(json.dumps(dict(version=version,artifact=str(out.relative_to(ROOT)),sha256=digest,source_sha256=source_digest,build='SUCCESS',run='NOT_RUN',test='NOT_RUN',last_successful_run=previous.get('last_successful_run'),session=str(s.path.relative_to(ROOT))),indent=2)); os.replace(candidate,out); os.replace(tmp,state)
     print('[ARTIFACT]',out.relative_to(ROOT))
-    if (ROOT/'build/TOOLS.txt').exists(): print('[INFO] Declared tool versions: build/TOOLS.txt (not enforced)')
+
 def run(s,target):
     p=ROOT/f'bin/{target}/main.exe'
     if not p.is_file(): raise Failure(Error.STATE,'Build first')
@@ -87,7 +115,7 @@ def run(s,target):
     if data.get('sha256')!=hashlib.sha256(p.read_bytes()).hexdigest(): raise Failure(Error.STATE,'Artifact does not match recorded build')
     print('[RUN] Close window to finish')
     try:
-        s.run([str(p)],Error.RUN,timeout=None); data['run']='SUCCESS'
+        s.run([str(p)],Error.RUN,timeout=None); data['run']='SUCCESS'; data['last_successful_run']={'sha256':data['sha256'],'session':str(s.path.relative_to(ROOT))}
     except Failure:
         data['run']='FAIL'; raise
     finally:
@@ -101,36 +129,50 @@ def repo(s,n,quiet,todo):
     if not quiet:
         try: print(s.run([git,'log','--graph','--oneline','--decorate','-n',str(n)],Error.GIT))
         except Failure: print('[WARN] History unavailable')
-def report(path):
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Preformatted
-    from reportlab.lib.styles import getSampleStyleSheet
-    from reportlab.lib.pagesizes import A4
-    from xml.sax.saxutils import escape
-    import textwrap
-    styles=getSampleStyleSheet(); story=[]
-    def heading(t): story.append(Paragraph(escape(t),styles['Heading2']))
-    def lines(t):
-        # ASCII escape preserves non-ASCII log bytes as readable escape sequences with built-in fonts.
-        t=t.encode('ascii','backslashreplace').decode(); chunks=[]
-        for line in t.splitlines(): chunks.extend(textwrap.wrap(line,95,replace_whitespace=False,drop_whitespace=False) or [''])
-        for i in range(0,len(chunks),35): story.append(Preformatted('\n'.join(chunks[i:i+35]),styles['Code']))
-    story.append(Paragraph('PGR / Build diagnostic report',styles['Title'])); data=json.loads((path/'session.json').read_text()); heading('Session result'); lines(json.dumps(data,indent=2))
-    heading('Compiler diagnostics (heuristic)'); found=[]
-    for p in sorted(path.glob('*.log')):
-        for line in p.read_bytes().decode('utf-8','replace').splitlines():
-            if re.search(r'\b(?:fatal error|error|warning):|undefined reference|TIMEOUT',line,re.I): found.append(f'{p.name}: {line}')
-    lines('\n'.join(found) or 'No matching diagnostic lines; not proof of success.')
-    heading('Project structure (source and configuration)'); lines('\n'.join(str(p.relative_to(ROOT)) for p in sorted(ROOT.rglob('*')) if p.is_file() and not any(x in p.relative_to(ROOT).parts for x in ('.git','logs','obj','bin','__pycache__'))))
-    for p in sorted(path.glob('*.log')): heading(p.name); lines(p.read_bytes().decode('utf-8','replace'))
-    for p in sorted(path.glob('tools-*.json')): heading(p.name); lines(p.read_text())
-    SimpleDocTemplate(str(path/'report.pdf'),pagesize=A4).build(story); print('PDF:',(path/'report.pdf').relative_to(ROOT))
+from pdf_report import report
+def unit_tests(s):
+    cc=tool('g++')
+    tests=sorted((ROOT/'tests').rglob('*_test.cpp'))
+    if not tests: raise Failure(Error.TEST,'No C++ unit tests')
+    for i,test in enumerate(tests):
+        exe=s.path/f'unit-{i}.exe'
+        s.run([cc,'-std=c++17','-Wall','-Wextra','-Werror','-UNDEBUG',compiler_path(test),'-o',compiler_path(exe)],Error.TEST)
+        s.run([str(exe)],Error.TEST)
+    s.run([sys.executable,'-m','unittest','discover','-s','tests','-p','test_*.py'],Error.TEST)
+    (s.path/'test-result.json').write_text(json.dumps({'status':'PASS','source_sha256':hashlib.sha256(json.dumps(quality.inventory(ROOT),sort_keys=True).encode()).hexdigest(),'artifact_tested':False}),encoding='utf-8')
+    print(f'[TEST] {len(tests)} C++ test programs + Python unittest: PASS')
+def check_project(s,targets):
+    issues=[]
+    def check(name,fn):
+        try: fn(); s.events.append(dict(check=name,status='PASS')); print(f'[CHECK] {name}: PASS')
+        except Failure as e: issues.append(e); s.events.append(dict(check=name,status='FAIL',message=str(e),code=int(e.code))); print(f'[CHECK] {name}: FAIL ({e})')
+        except (OSError,ValueError,KeyError,TypeError) as e: issues.append(Failure(Error.STATE,str(e))); s.events.append(dict(check=name,status='FAIL',message=str(e),code=10)); print(f'[CHECK] {name}: FAIL ({e})')
+    def structure():
+        missing=quality.structure(ROOT)
+        if missing: raise Failure(Error.STATE,'Missing: '+', '.join(missing))
+        config()
+    def hashes():
+        diff=quality.verify(ROOT)
+        (s.path/'checksums.log').write_text(json.dumps({'actual':quality.inventory(ROOT),'difference':diff},indent=2),encoding='utf-8')
+        if diff is None: raise Failure(Error.STATE,'UNKNOWN: no baseline; review then run main.bat baseline')
+        if any(diff.values()): raise Failure(Error.STATE,'Checksum differences: '+json.dumps(diff))
+    def artifact(t):
+        p=ROOT/f'bin/{t}/main.exe'; state=ROOT/f'build/state/{t}.json'
+        if not p.is_file() or not state.is_file(): raise Failure(Error.STATE,'UNKNOWN: no recorded artifact')
+        if json.loads(state.read_text()).get('sha256')!=hashlib.sha256(p.read_bytes()).hexdigest(): raise Failure(Error.STATE,'Artifact checksum mismatch')
+    check('structure/config',structure); check('source SHA-256',hashes)
+    for t in targets:
+        check('toolchain '+t,lambda t=t: doctor(s,t)); check('artifact '+t,lambda t=t: artifact(t))
+    check('unit tests',lambda: unit_tests(s))
+    if issues: raise issues[0]
+
 def main():
-    ap=argparse.ArgumentParser(); ap.add_argument('command',nargs='?',default='winapi',choices=['winapi','gtk','build','run','doctor','test','repo','report','status','help']); ap.add_argument('target',nargs='?',default='winapi',choices=['winapi','gtk','all']); ap.add_argument('-n',type=int,default=10); ap.add_argument('-q',action='store_true'); ap.add_argument('-t',default='TODO.md'); 
+    ap=argparse.ArgumentParser(); ap.add_argument('command',nargs='?',default='winapi',choices=['winapi','gtk','build','run','doctor','test','repo','report','status','help','check','baseline','verify']); ap.add_argument('target',nargs='?',default='winapi',choices=['winapi','gtk','all']); ap.add_argument('-n',type=int,default=10); ap.add_argument('-q',action='store_true'); ap.add_argument('-t',default='TODO.md'); 
     try: a=ap.parse_args()
     except SystemExit as e: return 0 if e.code==0 else 1
     if a.command=='help': ap.print_help(); return 0
     if a.n<1 or a.n>1000: print('[FAIL] -n must be 1..1000'); return 1
-    s=Session(); code=Error.OK; message='Completed'
+    s=Session(); s.require_report=a.command in ('report','verify'); code=Error.OK; message='Completed'
     try:
         targets=['winapi','gtk'] if a.target=='all' else [a.target]
         if a.command in ('winapi','gtk'): build(s,a.command); run(s,a.command)
@@ -141,7 +183,18 @@ def main():
         elif a.command=='run':
             for t in targets: run(s,t)
         elif a.command=='test':
-            cc=tool('g++'); exe=s.path/'error_test.exe'; s.run([cc,'-std=c++17','-Wall','-Wextra','-Werror','tests/error_test.cpp','-o',compiler_path(exe)],Error.TEST); s.run([str(exe)],Error.TEST)
+            unit_tests(s)
+        elif a.command=='baseline':
+            missing=quality.structure(ROOT)
+            if missing: raise Failure(Error.STATE,'Missing: '+', '.join(missing))
+            quality.baseline(ROOT); print('[HASH] Baseline explicitly updated')
+        elif a.command=='check':
+            check_project(s,targets)
+        elif a.command=='verify':
+            check_project(s,targets)
+            for t in targets: build(s,t)
+            check_project(s,targets)
+            print('[VERIFY] Manual GUI runs and negative tests remain separate')
         elif a.command=='repo': repo(s,a.n,a.q,a.t)
         elif a.command=='status':
             for t in targets:
@@ -153,5 +206,5 @@ def main():
     except Failure as e: code=e.code; message=str(e)
     except (OSError,ValueError) as e: code=Error.IO if isinstance(e,OSError) else Error.CONFIG; message=str(e)
     except Exception as e: code=Error.INTERNAL; message=str(e)
-    s.finish(code,message); return int(code)
+    return s.finish(code,message)
 if __name__=='__main__': sys.exit(main())

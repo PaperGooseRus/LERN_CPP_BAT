@@ -4,3 +4,6 @@ main.exe
 /build/state/
 /build/obj/
 __pycache__/
+
+/build/.venv/
+/build/checksums.tmp
