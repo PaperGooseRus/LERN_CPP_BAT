@@ -11,10 +11,11 @@ static void activate(GtkApplication* app, gpointer user_data) {
     gtk_window_present(GTK_WINDOW(window));
 }
 
-int runGtkApp(int argc, char* argv[]) {
+pgr::Result runGtkApp(int argc, char* argv[]) {
     GtkApplication* app = gtk_application_new("org.example.myapp", G_APPLICATION_DEFAULT_FLAGS);
+    if (!app) return {pgr::Error::gui_init, 0};
     g_signal_connect(app, "activate", G_CALLBACK(activate), nullptr);
     int status = g_application_run(G_APPLICATION(app), argc, argv);
     g_object_unref(app);
-    return status;
+    return {status == 0 ? pgr::Error::ok : pgr::Error::run, static_cast<std::uint32_t>(status)};
 }

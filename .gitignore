@@ -1,2 +1,6 @@
 bin/
 main.exe
+/build/logs/
+/build/state/
+/build/obj/
+__pycache__/

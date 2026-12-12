@@ -10,8 +10,8 @@
 
 int main(int argc, char* argv[]) {
     #ifdef USE_WINAPI
-        return runWinApiApp(argc, argv);
+        return pgr::exit_code(runWinApiApp(argc, argv));
     #elif defined(USE_GTK)
-        return runGtkApp(argc, argv);
+        return pgr::exit_code(runGtkApp(argc, argv));
     #endif
 }

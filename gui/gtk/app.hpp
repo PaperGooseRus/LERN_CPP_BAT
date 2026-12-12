@@ -1,6 +1,3 @@
-#ifndef APP_GTK_HPP
-#define APP_GTK_HPP
-
-int runGtkApp(int argc, char* argv[]);
-
-#endif // APP_GTK_HPP
+#pragma once
+#include "../../core/error.hpp"
+[[nodiscard]] pgr::Result runGtkApp(int argc, char* argv[]);

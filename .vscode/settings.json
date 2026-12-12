@@ -1,0 +1,1 @@
+{"files.exclude":{"**/build/tools":true,"**/build/logs":true,"**/build/state":true,"**/build/obj":true,"**/__pycache__":true},"search.exclude":{"**/build/logs":true,"**/build/obj":true}}

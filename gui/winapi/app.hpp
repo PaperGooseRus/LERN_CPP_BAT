@@ -1,6 +1,3 @@
-#ifndef APP_WINAPI_HPP
-#define APP_WINAPI_HPP
-
-int runWinApiApp(int argc, char* argv[]);
-
-#endif // APP_WINAPI_HPP
+#pragma once
+#include "../../core/error.hpp"
+[[nodiscard]] pgr::Result runWinApiApp(int argc, char* argv[]);
